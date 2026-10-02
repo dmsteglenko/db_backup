@@ -6,24 +6,32 @@ import subprocess
 import configparser
 from datetime import datetime
 
-# Импортируем дочерние модули бэкапа
+# Импортируем наши модули бэкапа
 import fb_base
 import oracle_base
+# ИНСТРУКЦИЯ ДЛЯ НОВОГО МОДУЛЯ: Если у вас появится новая СУБД (например, MS SQL),
+# создайте файл mssql_base.py и импортируйте его сюда аналогичной строчкой:
+# import mssql_base
 
 def load_config(base_dir):
-    """Считывает локальные настройки из config.ini"""
+    """Чтение конфигурационного INI-файла с поддержкой UTF-8"""
     config = configparser.ConfigParser()
+    # Находим config.ini в той же папке, где лежит main.py
     ini_path = os.path.join(base_dir, "config.ini")
+    
     if not os.path.exists(ini_path):
-        print("[Ошибка] Файл конфигурации {0} не найден!".format(ini_path))
+        print("[Диспетчер] КРИТИЧЕСКАЯ ОШИБКА: Файл конфигурации {0} не найден!".format(ini_path))
         sys.exit(1)
+        
     config.read(ini_path, encoding="utf-8")
     return config
 
 def main():
+    # Определяем корневую директорию скрипта для логов
     base_dir = os.path.dirname(os.path.abspath(__file__))
-    cfg = load_config(base_dir)
     
+    # Загружаем настройки
+    cfg = load_config(base_dir)
     local_tmp = cfg.get("paths", "local_tmp")
     winscp_path = cfg.get("ftp", "winscp_path")
     winscp_session = cfg.get("ftp", "winscp_session")
@@ -33,59 +41,71 @@ def main():
     cur_date = datetime.now().strftime("%Y-%m-%d")
     target_root = os.path.join(local_tmp, cur_date)
     
+    # Создаем временную папку для архивов, если её физически нет на диске
     if not os.path.exists(target_root):
         os.makedirs(target_root)
 
-    # Читаем аргумент командной строки (all / firebird / oracle)
+    # Определяем, какой бэкап запустить (читаем аргумент из командной строки Windows)
+    # Системный шедулер будет передавать этот параметр при вызове (all / firebird / oracle)
     target = sys.argv[1].lower() if len(sys.argv) > 1 else "all"
-    print("[Диспетчер] Запуск сценария: {0}".format(target))
+    print("[Диспетчер] Запуск бэкапа по сценарию: {0}".format(target))
 
-    # --- ЭТАП 1: ЗАПУСК МОДУЛЕЙ БЭКАПА ---
+    # --- ЭТАП 1: ЗАПУСК ВЫБРАННЫХ МОДУЛЕЙ СУБД ---
+    
+    # Если цель 'firebird' или 'all', передаем параметры в модуль Firebird
     if target in ["firebird", "all"]:
         fb_service = cfg.get("services", "firebird")
+        # Извлекаем пути/маски файлов и очищаем пробелы вокруг них
         fb_patterns = [p.strip() for p in cfg.get("databases", "firebird_files").split(",")]
         fb_base.make_backup(fb_service, fb_patterns, target_root, base_dir, seven_zip_path)
         
+    # Если цель 'oracle' или 'all', запускаем модуль Oracle
     if target in ["oracle", "all"]:
         ora_service = cfg.get("services", "oracle")
         ora_patterns = [p.strip() for p in cfg.get("databases", "oracle_files").split(",")]
         oracle_base.make_backup(ora_service, ora_patterns, target_root, base_dir, seven_zip_path)
 
+    # ИНСТРУКЦИЯ ДЛЯ НОВОГО МОДУЛЯ: Чтобы интегрировать новую СУБД, добавьте сюда такой блок:
+    # if target in ["mssql", "all"]:
+    #     ms_service = cfg.get("services", "mssql")
+    #     ms_patterns = [p.strip() for p in cfg.get("databases", "mssql_files").split(",")]
+    #     mssql_base.make_backup(ms_service, ms_patterns, target_root, base_dir, seven_zip_path)
+
     # --- ЭТАП 2: ОТПРАВКА СТРУКТУРЫ НА FTP ЧЕРЕЗ WINSCP ---
     # Проверяем, появились ли внутри папки даты какие-либо подкаталоги СУБД
     if os.path.exists(target_root) and os.listdir(target_root):
-        print("[Диспетчер] Структура папок создана. Вызов WinSCP...")
+        print("[Диспетчер] Обнаружены папки для отправки. Вызов WinSCP...")
         script_txt_path = os.path.join(local_tmp, "winscp_script.txt")
         
         # Генерируем временный скрипт команд для WinSCP
         # Флаг "put -r" заставит WinSCP скопировать всю папку вместе со вложенной структурой
         winscp_commands = (
-            "option batch abort\n"
-            "option confirm off\n"
-            "open {0}\n"
-            "lcd {1}\n"
-            "put -r {2}\n" 
-            "exit\n"
+            "option batch abort\n"   # Прерывать отправку в случае сетевой ошибки
+            "option confirm off\n"   # Отключить интерактивные подтверждения
+            "open {0}\n"             # Подключиться к зашифрованной сессии Xlight
+            "lcd {1}\n"              # Перейти в локальную временную папку
+            "put -r {2}\n"           # Загрузить папку рекурсивно вместе со всей структурой подпапок
+            "exit\n"                 # Закрыть сессию
         ).format(winscp_session, local_tmp, cur_date)
         
         with open(script_txt_path, "w", encoding="utf-8") as f:
             f.write(winscp_commands)
             
         try:
+            # Вызываем WinSCP через консольный режим /script
             subprocess.call([winscp_path, "/script={0}".format(script_txt_path)])
             print("[Диспетчер] Структура каталогов успешно перенесена на FTP.")
         except Exception as e:
-            print("[Диспетчер] Критический сбой WinSCP: {0}".format(str(e)))
+            print("[Диспетчер] Критический сбой при отправке через WinSCP: {0}".format(str(e)))
             
-        # --- ЭТАП 3: ОЧИСТКА ВРЕМЕННОГО БУФЕРА ---
+        # --- ЭТАП 3: ФИНАЛЬНАЯ ОЧИСТКА ВРЕМЕННОЙ ПАПКИ ---
         print("[Диспетчер] Удаление локальных временных файлов...")
-        # Так как внутри папки теперь подкаталоги, используем команду ОС rmdir /s /q
+        # Так как внутри папки теперь подкаталоги, используем команду ОС rmdir /s /q для рекурсивного удаления
         subprocess.call(["rmdir", "/s", "/q", target_root])
         if os.path.exists(script_txt_path):
             os.remove(script_txt_path)
     else:
-        print("[Диспетчер] Бэкапы не создавались. Отправка отменена.")
+        print("[Диспетчер] Временная папка пуста. Отправка на FTP пропущена.")
 
 if __name__ == "__main__":
     main()
-
