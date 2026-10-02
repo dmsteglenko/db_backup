@@ -216,3 +216,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- Файлы бэкапа ---
+config.py
+winscp_script.txt
