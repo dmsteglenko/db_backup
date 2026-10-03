@@ -4,6 +4,7 @@ import os
 import sys
 import subprocess
 import configparser
+import shutil  # Добавляем стандартный модуль для надежного удаления папок
 from datetime import datetime
 
 # Импортируем наши модули бэкапа
@@ -37,7 +38,7 @@ def main():
     winscp_session = cfg.get("ftp", "winscp_session")
     seven_zip_path = cfg.get("paths", "seven_zip")
     
-    # Формируем имя корневой папки бэкапа с текущей датой (например, C:\Backup_Temp\2026-10-02)
+    # Формируем имя корневой папки бэкапа с текущей датой (например, C:\Backup_Temp\2026-10-03)
     cur_date = datetime.now().strftime("%Y-%m-%d")
     target_root = os.path.join(local_tmp, cur_date)
     
@@ -65,7 +66,7 @@ def main():
         ora_patterns = [p.strip() for p in cfg.get("databases", "oracle_files").split(",")]
         oracle_base.make_backup(ora_service, ora_patterns, target_root, base_dir, seven_zip_path)
 
-    # ИНСТРУКЦИЯ ДЛЯ НОВОГО МОДУЛЯ: Чтобы интегрировать новую СУБД, добавьте сюда такой блок:
+    # ИНСТРУКЦИЯ ДЛЯ НОВОГО МОДУЛЯ: Чтобы интегрировать новую СУБД (например, mssql), добавьте сюда такой блок:
     # if target in ["mssql", "all"]:
     #     ms_service = cfg.get("services", "mssql")
     #     ms_patterns = [p.strip() for p in cfg.get("databases", "mssql_files").split(",")]
@@ -77,14 +78,14 @@ def main():
         print("[Диспетчер] Обнаружены папки для отправки. Вызов WinSCP...")
         script_txt_path = os.path.join(local_tmp, "winscp_script.txt")
         
-        # Генерируем временный скрипт команд для WinSCP
-        # Флаг "put -r" заставит WinSCP скопировать всю папку вместе со вложенной структурой
+        # ГЕНЕРИРУЕМ СЦЕНАРИЙ ДЛЯ WINSCP
+        # Наш ручной тест доказал: команда "put {имя_папки}" сама рекурсивно копирует всё дерево каталогов!
         winscp_commands = (
             "option batch abort\n"   # Прерывать отправку в случае сетевой ошибки
             "option confirm off\n"   # Отключить интерактивные подтверждения
             "open {0}\n"             # Подключиться к зашифрованной сессии Xlight
             "lcd {1}\n"              # Перейти в локальную временную папку
-            "put -r {2}\n"           # Загрузить папку рекурсивно вместе со всей структурой подпапок
+            "put {2}\n"              # Отправить папку с датой (структура внутри воссоздастся сама)
             "exit\n"                 # Закрыть сессию
         ).format(winscp_session, local_tmp, cur_date)
         
@@ -93,15 +94,24 @@ def main():
             
         try:
             # Вызываем WinSCP через консольный режим /script
-            subprocess.call([winscp_path, "/script={0}".format(script_txt_path)])
-            print("[Диспетчер] Структура каталогов успешно перенесена на FTP.")
+            result = subprocess.call([winscp_path, "/script={0}".format(script_txt_path)])
+            if result == 0:
+                print("[Диспетчер] Структура каталогов успешно перенесена на FTP.")
+            else:
+                print("[Диспетчер] ОШИБКА: WinSCP вернул код ошибки {0}.".format(result))
         except Exception as e:
             print("[Диспетчер] Критический сбой при отправке через WinSCP: {0}".format(str(e)))
             
         # --- ЭТАП 3: ФИНАЛЬНАЯ ОЧИСТКА ВРЕМЕННОЙ ПАПКИ ---
         print("[Диспетчер] Удаление локальных временных файлов...")
-        # Так как внутри папки теперь подкаталоги, используем команду ОС rmdir /s /q для рекурсивного удаления
-        subprocess.call(["rmdir", "/s", "/q", target_root])
+        # Безопасно и чисто удаляем папку даты со всеми вложенными каталогами СУБД
+        if os.path.exists(target_root):
+            try:
+                shutil.rmtree(target_root)
+                print("[Диспетчер] Локальный буфер успешно очищен.")
+            except Exception as e:
+                print("[Диспетчер] Ошибка при очистке буфера: {0}".format(str(e)))
+                
         if os.path.exists(script_txt_path):
             os.remove(script_txt_path)
     else:
