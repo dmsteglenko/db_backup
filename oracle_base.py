@@ -39,8 +39,14 @@ def make_backup(service_name, db_patterns, target_root, base_dir, seven_zip_path
         f.write("exit\n")
         
     try:
-        # Запускаем sqlplus в тихом режиме (-s), передавая ему наш скрипт команд
-        subprocess.call(["sqlplus", "-s", "/nolog", "@{0}".format(sql_script_path)])
+        # Корректировка кодировки: копируем текущие переменные окружения Windows
+        # и задаем для Oracle родную американскую локаль в DOS-кодировке CP866
+        current_env = os.environ.copy()
+        current_env["NLS_LANG"] = "AMERICAN_AMERICA.RU8PC866"
+
+        # Запускаем sqlplus, передавая ему наш скрипт команд и настроенное окружение env=current_env.
+        # Флаг тихого режима (-s) убран, чтобы видеть лог отключения пользователей на экране.
+        subprocess.call(["sqlplus", "/nolog", "@{0}".format(sql_script_path)], env=current_env)
         logger.info("База данных Oracle успешно переведена в консистентное состояние.")
     except Exception as e:
         logger.error("Ошибка при выполнении SHUTDOWN IMMEDIATE: {0}".format(str(e)))
@@ -48,6 +54,8 @@ def make_backup(service_name, db_patterns, target_root, base_dir, seven_zip_path
     # Удаляем временный sql-файл сценария, чтобы не оставлять мусор
     if os.path.exists(sql_script_path):
         os.remove(sql_script_path)
+
+
         
     # Шаг 3: Остановка основной службы Windows для окончательного освобождения файлов в ОС
     logger.info("Остановка службы инстанса: {0}...".format(service_name))
