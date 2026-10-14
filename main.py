@@ -51,6 +51,48 @@ def main():
     target = sys.argv[1].lower() if len(sys.argv) > 1 else "all"
     print("[Диспетчер] Запуск бэкапа по сценарию: {0}".format(target))
 
+
+    # --- БЛОК ПРОВЕРКИ СВОБОДНОГО МЕСТА НА ДИСКЕ ПЕРЕД НАЧАЛОМ БЭКАПА ---
+    # Собираем все маски/пути файлов в зависимости от сценария запуска
+    active_patterns = []
+    if target in ["firebird", "all"]:
+        active_patterns.extend([p.strip() for p in cfg.get("databases", "firebird_files").split(",")])
+    if target in ["oracle", "all"]:
+        active_patterns.extend([p.strip() for p in cfg.get("databases", "oracle_files").split(",")])
+        
+    # Считаем суммарный размер всех найденных файлов БД
+    total_db_size = 0
+    for pattern in active_patterns:
+        # Если в конфигурации указан точный путь к файлу
+        if os.path.isfile(pattern):
+            total_db_size += os.path.getsize(pattern)
+        # Если указана папка, суммируем её содержимое
+        elif os.path.isdir(pattern):
+            for root, dirs, files_in_dir in os.walk(pattern):
+                for f in files_in_dir:
+                    fp = os.path.join(root, f)
+                    if os.path.isfile(fp):
+                        total_db_size += os.path.getsize(fp)
+
+    # Рассчитываем необходимый объем с запасом (коэффициент 0.4 под сжатие -mx1 + 10 ГБ запаса)
+    # Переводим байты в гигабайты для удобства и наглядности
+    required_space = int((total_db_size * 0.4) + (10 * 1024 * 1024 * 1024))
+    
+    # Получаем информацию о диске, на котором находится временная папка бэкапа
+    disk_info = shutil.disk_usage(local_tmp)
+    free_space = disk_info.free
+
+    # Сравниваем свободное место с расчетным значением
+    if free_space < required_space:
+        print("[Диспетчер] КРИТИЧЕСКАЯ ОШИБКА: Недостаточно места на диске {0}!".format(os.path.splitdrive(local_tmp)[0]))
+        print("[Диспетчер] Требуется минимум: {0:.2f} ГБ, доступно: {1:.2f} ГБ.".format(required_space / (1024**3), free_space / (1024**3)))
+        print("[Диспетчер] Выполнение бэкапа прервано для предотвращения сбоя системы.")
+        sys.exit(1)
+    else:
+        print("[Диспетчер] Проверка места успешна. На диске доступно {0:.2f} ГБ. Требуется около {1:.2f} ГБ.".format(free_space / (1024**3), required_space / (1024**3)))
+    # --- КОНЕЦ БЛОКА ПРОВЕРКИ ---
+
+
     # --- ЭТАП 1: ЗАПУСК ВЫБРАННЫХ МОДУЛЕЙ СУБД ---
     
     # Если цель 'firebird' или 'all', передаем параметры в модуль Firebird
